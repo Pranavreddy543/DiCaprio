@@ -1,0 +1,264 @@
+                    📌 LLD Interview Question – BookMyShow
+-----------------------------------------------------------------------
+Problem Statement:
+-----------------
+
+Design a BookMyShow-like online movie ticket booking system.
+
+The system should allow users to:
+    1. Browse movies currently running in their city
+    2. View theatres and show timings for a selected movie
+    3. Select seats for a specific show
+    4. Book seats and make payment
+    5. Ensure no double booking of seats under high concurrency
+
+Functional Requirements:
+    1. Multiple cities
+    2. Multiple theatres per city
+    3. Multiple screens per theatre
+    4. Each screen has a fixed seating layout
+    5. Each movie can have multiple shows per day
+    6. A user can book multiple seats in one transaction
+    7. Seat availability must be real-time and consistent
+
+Non-Functional Requirements:
+    1. High concurrency (hundreds of users booking the same show)
+    2. Strong consistency for seat booking
+    3. System should scale horizontally
+    4. Low latency for seat availability checks 
+
+Constraints:
+    1. Assume payment is external (you can mock it)
+    2. Focus on LLD, not HLD
+    3. Use Java-style OOP design
+    4. Database-backed system
+
+🎯 What I Expect From You
+-------------------------
+
+Please explain in this order:
+
+    1. Core entities & classes
+    Movie, Theatre, Screen, Show, Seat, Booking, User
+
+    2. Database schema
+    Especially how seats and shows are modeled
+
+    3. Seat availability model
+    How do you know which seats are free/booked?
+
+    4. Concurrency handling
+    What happens if 2 users select the same seat at the same time?
+
+    5. No synchronized allowed 🙂
+    Booking flow
+
+    Step-by-step from seat selection → booking → confirmation
+
+    6. Failure handling
+    What if payment succeeds but booking fails?
+    What if booking succeeds but payment fails?
+
+⚠️ Important Interview Twist:
+-----------------------------
+
+Users should be allowed to “lock” seats for 2 minutes while they are making payment.
+
+Explain how you will design this.
+
+
+
+
+
+
+
+Solution:
+--------------------------
+
+
+
+entities: 
+    1. User
+    2. Movie
+    3. Theatre
+    4. Screen
+    5. Seat
+    6. Show
+    7. Booking
+
+class User{
+    String user_id;
+    string user_name;
+}
+
+class Movie{
+    String movie_id;
+    String title;
+}
+
+class Theatre{
+    Stirng threatre_id;
+    string threatre_name;
+    Stirng city;
+}
+
+class Screen{
+    String screen_id;
+    Stirng screen_name;
+    String threatre_id;
+    int no_of_seats;
+}
+
+class Seat{
+    String seat_id; //e.g.: A1..A32 AA1...AA12                                                            
+    Stirng screen_id;
+}
+
+class Show{
+    String show_id;
+    String screen_id;
+    String movie_id;
+    Instant start_time; // storing in UTC to maintian consistrncy across all thr users around the globe, while presenting can convert to users local time and display.
+    Instant end_time;
+    
+}
+
+class Booking{
+    String booking_id;
+    String show_id;
+    String user_id;
+    List<String> seat;
+    BookingStatus status; 
+}
+
+//Lets use redis for temp storage and fast querying of seats and its status. In Db we only store seats that are booked after successful payment.
+
+MYSQL DataBase tables:
+-----------------------
+1. User(
+    user_id VARCHAR(20) NOT NULL PK,
+    name VARCHAR(30) NOT NULL
+);
+
+2. Movie(
+    movie_id VARCHAR(20) NOT NULL PK,
+    title VARCHAR(30) NOT NULL
+);
+
+3. Theatre(
+    theatre_id VARCHAR(20) NOT NULL PK,
+    name VARCHAR(30) NOT NULL,
+    city VARCHAR(30) NOT NULL,
+);
+
+4. Screen(
+    theatre_id VARCHAR(20) NOT NULL,
+    screen_id VARCHAR(20) NOT NULL PK,
+    no_of_seats int NOT NULL,
+
+    CONSTRAINT fk_theatre_id FOREIGN_KEY (theatre_id)
+);
+
+5. Show(
+    show_id VARCHAR(20) NOT NULL PK,
+    movie_id VARCHAR(20) NOT NULL,
+    screen_id VARCHAR(20) NOT NULL,
+    start_time TIMESTAMP NOT NULL,
+    end_time TIMESTAMP NOT NULL
+);
+
+//confirmed booking only in bookings table, rest all in redis
+6. Booking(
+    booking_id VARCHAR(20) NOT NULL PK,
+    show_id VARCHAR(20) NOT NULL,
+    user_id VARCHAR(20) NOT NULL,
+    booking_status ENUM('booked', 'failed', 'cancelled') NOT NULL,
+
+    CONSTRAINT fk_show_id_show FOREIGN KEY (show_id),
+    CONSTRAINT fk_user_id_user FOREIGN KEY (user_id),
+
+);
+
+7. Booked_Seats(
+    booking_id VARCHAR(20) NOT NULL,
+    show_id VARCHAR(20) NOT NULL,
+    seat_id VARCHAR(20) NOT NULL,
+
+    PRIMARY KEY (show_id, seat_id)
+
+);
+
+
+//the above table prevents double booking at DB level.
+
+
+
+
+
+Redis:
+-------
+
+lets make the key based on 
+    1. show_id
+
+TTL of this key should be 30 mins + show start time
+
+Response to these key contains:
+    seat -> status
+    status can be Available, locked:userId, booked
+
+
+/*
+ for multiple seats we have to use trasactional locking aas if one seat gets locked up we have to revert all the locked up seats. 
+*/
+/* 
+ Another approach is running lua script because it runs inside redis and executes atomically. In this script we check if the seats are all available and then lock seats and this si atomic so no double booking or failures later.
+*/
+<!-- class lock_seat(String showId, List<String> seats, String userId){
+
+    Stirng key = "seatmap: "+ showId ;
+
+    for(String seat: seats){
+        if(redis.hsetnx(key, seat, "locked:"+userId)){
+            return true;
+        }
+        return false;
+    }
+} --> this cannot be done as All seats cannot be locked at once.
+
+//lua script:
+-------------
+-- 1. Check availability
+for seat in seats:
+    if seat != AVAILABLE:
+        return FAILURE
+
+-- 2. Lock all seats
+for seat in seats:
+    seat = LOCKED:userId
+
+return SUCCESS
+
+
+
+Java + Redis (Pseudo Code):
+--------------------------
+boolean lockSeats(String showId, List<String> seats, String userId) {
+
+    String redisKey = "seatmap:" + showId;
+
+    Object result = redis.eval(
+        LUA_LOCK_SCRIPT,
+        Collections.singletonList(redisKey),
+        seats,
+        userId
+    );
+
+    return (Boolean) result;
+}
+
+
+
+
+
+

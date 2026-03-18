@@ -1,0 +1,82 @@
+
+//duration is configurable
+Integer slotDuration = config.getSlotDuration();
+
+class Interviewer{
+    String id;
+    LocalDateTime availableFrom; // 08-02-2026 10:00
+    LocalDateTime availableTo; // 08-02-2026 13:00
+}
+
+List<Interviewer> interviewers = new ArrayList<>();
+// add interviewers to the list
+
+class slotCreation(){
+    For(Interviewer iv: interviewers){
+        LocalDateTime current = iv.availableFrom;
+        while(!current.plus(slotDuration).isAfter(iv.availableTo)){
+            createSlot(iv.id, current, current.plus(slotDuration));
+            current = current.plus(slotDuration);
+        }
+    }
+}
+
+
+//Lets take DB as MYSQL
+void createSlot(String id, LocalDateTime start, LocalDateTime end){
+    // logic to create slot
+    String Query = "INSERT INTO slot_table (interviewerId, start, end, status) VALUES (?, ?, ?, 'available')";
+
+    mysqlClient.preapredQuery(Query)
+    .execute(Tuple.of(id,start, end))
+    .ignoreElement()
+    .onErrorResumeNext(e ->{
+        log.info("Error while creating slot: {}", e.getMessage());
+        Single.error(e);
+    });
+}
+
+
+Create table slot_table(
+    slot_id int PRIMARY KEY AUTO_INCREMENT,
+    interviewer_id NOT NULL char(10),
+    start_time NOT NULL LocalDateTime,
+    end_time NOT NULL LocalDateTime,
+    status NOT NULL ENUM('available', 'booked'),
+
+    UNIQUE KEY unique_slot (interviewer_id, start_time, end_time),
+    KEY availability_idx(start_time, end_time, status)
+)
+
+
+class Candidate{
+    String id;
+}
+
+
+// to expose on the UI for candidates to book interview slots we need the informatiop=on from backend.
+
+
+Select start_time, end_time, COUNT (*) as available_slots from slot_table where status = 'available' GROUP BY start_time, end_time ORDER BY start_time;
+
+
+// when candidate clicks on the available slot, we call the book endpoint
+
+String Query = "UPDATE slot_table SET status = 'booked' where start_time = ? and end_time =? and status = 'available' LIMIT 1";
+
+return mysqlClient.preparedQuery(Query)
+.execute(Tuple.of(start_time, end_time))
+.map(result -> result.rowCount() > 0)
+.onErrorResumeNext(e ->{
+    log.info("Error while booking slot: {}", e.getMessage());
+    return Single.error(e);
+});
+
+//this query cleans up the old slots which are expired or beyond the retention period. We can schedule this query to run periodically using a scheduler like cron or quartz.
+DELETE FROM slot_table where end_time < NOW() - INTERVAL 7 DAYS;
+
+
+
+
+FINAL Explanation: We avoid in-memory locks and rely on atomic conditional updates in the database. Only one booking succeeds even under high concurrency, and the UI works with aggregated time slots while the backend maps them to physical interviewer slots.
+We store all timestamps in UTC in the database. Conversion to local timezones happens only at the presentation layer. This avoids ambiguity, daylight saving issues, and cross region bugs.
